@@ -1,0 +1,123 @@
+# A crosshair in the middle of the screen, above games, that clicks go
+# through. Its style, size, color and place change from the control center
+# or with `mochi ipc crosshair`.
+
+[plugin]
+id = "crosshair"
+name = "Crosshair"
+version = "0.1.0"
+description = "A crosshair over games, with its style, size, color and place to change"
+authors = ["Xonex5"]
+api = 1
+
+[backend]
+exec = "bin/crosshair"
+build = "cargo build --release --target-dir target && install -Dm755 target/release/crosshair bin/crosshair"
+
+[[actions]]
+name = "toggle"
+description = "Show or hide the crosshair"
+
+[[actions]]
+name = "show"
+description = "Show the crosshair"
+
+[[actions]]
+name = "hide"
+description = "Hide the crosshair"
+
+[[actions]]
+name = "style"
+description = "Pick its shape"
+args = [{ name = "style", kind = "choice", choices = ["cross", "t", "x", "circle", "dot"] }]
+
+[[actions]]
+name = "next"
+description = "Switch to the next shape"
+
+[[actions]]
+name = "size"
+description = "An arm's length, or the circle's radius, from 0 to 64: 8, +2 or -2"
+args = [{ name = "value", description = "Pixels, absolute or with + or -" }]
+
+[[actions]]
+name = "thickness"
+description = "How thick the lines are, and the dot, from 1 to 10"
+args = [{ name = "value", description = "Pixels, absolute or with + or -" }]
+
+[[actions]]
+name = "gap"
+description = "The space between the center and the arms, from 0 to 32"
+args = [{ name = "value", description = "Pixels, absolute or with + or -" }]
+
+[[actions]]
+name = "dot"
+description = "A dot in the middle"
+args = [{ name = "state", kind = "choice", choices = ["on", "off", "toggle"] }]
+
+[[actions]]
+name = "color"
+description = "Its color, as #rrggbb"
+args = [{ name = "color", description = "Like #00ff00" }]
+
+[[actions]]
+name = "outline"
+description = "The black border, from 0 to 4 pixels"
+args = [{ name = "value", description = "Pixels, absolute or with + or -" }]
+
+[[actions]]
+name = "opacity"
+description = "How solid it is, from 10 to 100 percent"
+args = [{ name = "value", description = "Percent, absolute or with + or -" }]
+
+[[actions]]
+name = "move"
+description = "Move it from where it is, in pixels; right and down are positive"
+args = [
+    { name = "dx", kind = "int", description = "Pixels to the right" },
+    { name = "dy", kind = "int", description = "Pixels down" },
+]
+
+[[actions]]
+name = "position"
+description = "Put it this far from the screen's center"
+args = [
+    { name = "x", kind = "int", description = "Pixels right of the center" },
+    { name = "y", kind = "int", description = "Pixels below the center" },
+]
+
+[[actions]]
+name = "center"
+description = "Put it back in the screen's center"
+
+[[actions]]
+name = "screen"
+description = "Which screen: focused, all, or one by name"
+args = [{ name = "screen", description = "focused, all, or an output like DP-2", source = "output" }]
+
+[[actions]]
+name = "reset"
+description = "Back to the default look, in the center"
+
+[[actions]]
+name = "status"
+description = "Print how it looks and where it is"
+
+[[contributions]]
+target = "control-center"
+kind = "card"
+id = "toggle"
+view = "Card"
+title = "Crosshair"
+icon = "gps_fixed"
+order = 14
+options = { span = 1, rows = 1 }
+
+[[contributions]]
+target = "control-center"
+kind = "page"
+id = "page"
+view = "Page"
+title = "Crosshair"
+icon = "gps_fixed"
+order = 40
