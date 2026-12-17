@@ -10,19 +10,22 @@
 mod look;
 mod overlay;
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mochi_sdk::{ModuleCommand, ModuleCtx, ModuleEvent, Value, json};
 use serde::{Deserialize, Serialize};
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::look::{Look, Style};
 use crate::overlay::Frame;
 
-/// How often changes are saved.
-const SAVE_EVERY: Duration = Duration::from_secs(2);
+/// How long after a change it's saved, so a slider dragged across its
+/// range writes the file once.
+const SAVE_AFTER: Duration = Duration::from_secs(2);
 /// How far from the center it may go, in logical pixels.
 const OFFSET_MAX: i32 = 2000;
 /// The first wait before starting the overlay again after it stopped. Each
@@ -79,7 +82,8 @@ struct Crosshair {
     /// from its cache.
     previews: u64,
     problem: Option<String>,
-    dirty: bool,
+    /// When to save the changes not saved yet; `None` when there are none.
+    save_at: Option<Instant>,
 }
 
 fn main() -> std::process::ExitCode {
@@ -100,20 +104,14 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
         preview: None,
         previews: 0,
         problem: None,
-        dirty: false,
+        save_at: None,
     };
     crosshair.start(&ctx);
 
     let mut compositor = ctx.compositor_changes();
-    let mut save = tokio::time::interval(SAVE_EVERY);
+    // mochid's SIGTERM when it goes away: save before going too.
+    let mut terminate = signal(SignalKind::terminate())?;
     loop {
-        let retry_at = crosshair.retry;
-        let retry = async {
-            match retry_at {
-                Some(at) => tokio::time::sleep_until(at).await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
             event = ctx.next_event() => match event {
                 None => break,
@@ -126,14 +124,15 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
                     crosshair.overlay_stopped(&ctx, problem);
                 }
             }
-            () = retry => crosshair.start(&ctx),
+            () = until(crosshair.retry) => crosshair.start(&ctx),
             // A screen plugged in, or the focus moved to another screen.
             Ok(()) = compositor.changed() => {
                 if crosshair.apply(&ctx) {
                     crosshair.publish(&ctx);
                 }
             }
-            _ = save.tick() => crosshair.save(),
+            () = until(crosshair.save_at) => crosshair.save(),
+            _ = terminate.recv() => break,
         }
     }
     crosshair.save();
@@ -267,7 +266,7 @@ impl Crosshair {
             other => Err(format!("crosshair has no action {other}")),
         };
         if result.is_ok() {
-            self.dirty = true;
+            self.save_at.get_or_insert_with(|| Instant::now() + SAVE_AFTER);
             self.apply(ctx);
             self.publish(ctx);
         }
@@ -404,17 +403,12 @@ impl Crosshair {
     }
 
     fn save(&mut self) {
-        if !self.dirty {
+        if self.save_at.take().is_none() {
             return;
         }
-        self.dirty = false;
         let path = state_file();
         let text = serde_json::to_string_pretty(&self.saved).unwrap_or_default();
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, text + "\n"));
-        if let Err(error) = written {
+        if let Err(error) = write_whole(&path, &(text + "\n")) {
             eprintln!("cannot save to {}: {error}", path.display());
         }
     }
@@ -462,6 +456,29 @@ fn screen_names(ctx: &ModuleCtx) -> Vec<String> {
         .map(|output| output.name)
         .filter(|name| !name.starts_with("MOCHI-"))
         .collect()
+}
+
+/// Waits until `at`, or forever without one.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Writes `text` to a file next to `path`, then renames it over `path`, so
+/// `path` holds the old text or the new, never half of it.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".tmp");
+    let temporary = path.with_file_name(name);
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, path)
 }
 
 fn state_file() -> PathBuf {
@@ -524,6 +541,18 @@ mod tests {
         assert_eq!(clamp_axis(i64::MAX), OFFSET_MAX);
         assert_eq!(clamp_axis(i64::from(i32::MAX) + 5), OFFSET_MAX);
         assert_eq!(clamp_axis(i64::MIN), -OFFSET_MAX);
+    }
+
+    #[test]
+    fn a_whole_write_replaces_the_file_and_leaves_no_temporary() {
+        let dir = std::env::temp_dir().join(format!("crosshair-test-{}", std::process::id()));
+        let path = dir.join("state/crosshair.json");
+        write_whole(&path, "one\n").unwrap();
+        write_whole(&path, "two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, ["crosshair.json"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
