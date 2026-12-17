@@ -14,6 +14,8 @@ Created by [Xonex5](https://github.com/Xonex5).
 
 It draws on the compositor's overlay layer with `wlr-layer-shell`, which Hyprland, Sway and niri have, so it shows over fullscreen games.
 
+On Hyprland, a surface on the overlay layer can block direct scanout, where the compositor sends a fullscreen game's frames straight to the screen instead of compositing them, which costs some latency and GPU time. To check, run `hyprctl monitors -j` while the game is fullscreen and read the screen's `solitaryBlockedBy`: direct scanout needs the game to be the screen's only visible surface, and this field lists what stops that. If a reason there goes away after `mochi ipc crosshair hide`, the crosshair is the cause. `directScanoutBlockedBy` lists the remaining reasons. A game's own crosshair doesn't block it.
+
 ## Installation
 
 Clone into your Mochi plugins directory:
@@ -39,6 +41,8 @@ mochi plugins install crosshair
 
 ```sh
 mochi ipc crosshair toggle            # show or hide it
+mochi ipc crosshair show
+mochi ipc crosshair hide
 mochi ipc crosshair style circle      # cross, t, x, circle or dot
 mochi ipc crosshair next              # the next shape
 mochi ipc crosshair size +2           # length or radius: 8, +2 or -2
