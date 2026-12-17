@@ -24,8 +24,9 @@ Item {
         vertical: false
         icon: "gps_fixed"
         title: "Crosshair"
-        checked: root.shown
-        subtitle: root.shown ? (root.names[root.payload?.style] ?? "On") : "Off"
+        // Nothing is drawn while the overlay is down, whatever `visible` says.
+        checked: root.shown && !root.hidden
+        subtitle: root.hidden ? "Unavailable" : root.shown ? (root.names[root.payload?.style] ?? "On") : "Off"
         onClicked: Daemon.command("crosshair", "toggle", [])
     }
 }

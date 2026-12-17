@@ -16,6 +16,7 @@ use std::time::Duration;
 use mochi_sdk::{ModuleCommand, ModuleCtx, ModuleEvent, Value, json};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::look::{Look, Style};
 use crate::overlay::Frame;
@@ -24,6 +25,13 @@ use crate::overlay::Frame;
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 /// How far from the center it may go, in logical pixels.
 const OFFSET_MAX: i32 = 2000;
+/// The first wait before starting the overlay again after it stopped. Each
+/// failure in a row doubles it, up to `RETRY_MAX`.
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+/// An overlay that ran this long before it stopped starts again after
+/// `RETRY_FIRST`.
+const STEADY: Duration = Duration::from_secs(60);
 
 /// What's kept between runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,7 +58,19 @@ impl Default for Saved {
 
 struct Crosshair {
     saved: Saved,
+    /// The running overlay; `None` while it's down.
     frames: Option<smithay_client_toolkit::reexports::calloop::channel::Sender<Frame>>,
+    /// Counts the overlays started, so a late word from a stopped one is
+    /// told apart from the running one.
+    generation: u64,
+    /// Where overlays say they stopped.
+    stopped: mpsc::UnboundedSender<(u64, String)>,
+    /// When the running overlay started.
+    started: Option<Instant>,
+    /// When to start the overlay again, while it's down.
+    retry: Option<Instant>,
+    /// The wait before the next start after a failure.
+    backoff: Duration,
     /// The last frame sent, to send only changes.
     sent: Option<Frame>,
     /// The look's preview for the page: the look, the file and its side.
@@ -67,40 +87,46 @@ fn main() -> std::process::ExitCode {
 }
 
 async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
-    let (problems, mut reported) = mpsc::unbounded_channel();
-    let (frames, problem) = match overlay::start(problems) {
-        Ok(frames) => (Some(frames), None),
-        Err(error) => {
-            eprintln!("no crosshair: {error}");
-            (None, Some(error))
-        }
-    };
+    let (stopped, mut reported) = mpsc::unbounded_channel();
     let mut crosshair = Crosshair {
         saved: load(),
-        frames,
+        frames: None,
+        generation: 0,
+        stopped,
+        started: None,
+        retry: None,
+        backoff: RETRY_FIRST,
         sent: None,
         preview: None,
         previews: 0,
-        problem,
+        problem: None,
         dirty: false,
     };
-    crosshair.apply(&ctx);
-    crosshair.publish(&ctx);
+    crosshair.start(&ctx);
 
     let mut compositor = ctx.compositor_changes();
     let mut save = tokio::time::interval(SAVE_EVERY);
     loop {
+        let retry_at = crosshair.retry;
+        let retry = async {
+            match retry_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             event = ctx.next_event() => match event {
                 None => break,
                 Some(ModuleEvent::Command(command)) => crosshair.command(&ctx, command),
                 Some(_) => {}
             },
-            Some(problem) = reported.recv() => {
-                eprintln!("{problem}");
-                crosshair.problem = Some(problem);
-                crosshair.publish(&ctx);
+            Some((generation, problem)) = reported.recv() => {
+                // A late word from an overlay already counted as stopped.
+                if generation == crosshair.generation && crosshair.frames.is_some() {
+                    crosshair.overlay_stopped(&ctx, problem);
+                }
             }
+            () = retry => crosshair.start(&ctx),
             // A screen plugged in, or the focus moved to another screen.
             Ok(()) = compositor.changed() => {
                 if crosshair.apply(&ctx) {
@@ -115,6 +141,39 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
 }
 
 impl Crosshair {
+    /// Starts the overlay and shows the crosshair on it, or plans the next
+    /// try.
+    fn start(&mut self, ctx: &ModuleCtx) {
+        self.retry = None;
+        self.generation += 1;
+        match overlay::start(self.generation, self.stopped.clone()) {
+            Ok(frames) => {
+                self.frames = Some(frames);
+                self.started = Some(Instant::now());
+                self.problem = None;
+                // The new overlay shows nothing yet.
+                self.sent = None;
+                self.apply(ctx);
+                self.publish(ctx);
+            }
+            Err(error) => self.overlay_stopped(ctx, error),
+        }
+    }
+
+    /// The overlay is down, or didn't start: say so, and start it again
+    /// later, waiting longer after each failure in a row.
+    fn overlay_stopped(&mut self, ctx: &ModuleCtx, problem: String) {
+        eprintln!("no crosshair: {problem}");
+        self.frames = None;
+        if self.started.take().is_some_and(|at| at.elapsed() >= STEADY) {
+            self.backoff = RETRY_FIRST;
+        }
+        self.retry = Some(Instant::now() + self.backoff);
+        self.backoff = (self.backoff * 2).min(RETRY_MAX);
+        self.problem = Some(problem);
+        self.publish(ctx);
+    }
+
     fn command(&mut self, ctx: &ModuleCtx, command: ModuleCommand) {
         let action = command.action.clone();
         let args = &command.args;
@@ -265,12 +324,14 @@ impl Crosshair {
         if self.sent.as_ref() == Some(&frame) {
             return false;
         }
-        if let Some(frames) = &self.frames
-            && frames.send(frame.clone()).is_err()
-        {
-            self.problem = Some("the crosshair's overlay stopped".to_owned());
-        }
+        let lost = self
+            .frames
+            .as_ref()
+            .is_some_and(|frames| frames.send(frame.clone()).is_err());
         self.sent = Some(frame);
+        if lost {
+            self.overlay_stopped(ctx, "the crosshair's overlay stopped".to_owned());
+        }
         true
     }
 

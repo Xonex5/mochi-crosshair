@@ -54,15 +54,30 @@ pub struct Frame {
     pub screens: Vec<String>,
 }
 
-pub fn start(problems: mpsc::UnboundedSender<String>) -> Result<Sender<Frame>, String> {
+/// Starts the overlay on a thread of its own and waits until it reaches the
+/// compositor. Once started, the thread sends `(generation, why)` on
+/// `stopped` if it stops on its own, after which the sender it returned
+/// goes nowhere. It stops quietly when that sender is dropped.
+pub fn start(
+    generation: u64,
+    stopped: mpsc::UnboundedSender<(u64, String)>,
+) -> Result<Sender<Frame>, String> {
     let (frames, receiver) = channel::channel();
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("crosshair-overlay".to_owned())
         .spawn(move || {
-            if let Err(error) = run(receiver, problems.clone(), &ready) {
-                let _ = ready.send(Err(error.clone()));
-                let _ = problems.send(error);
+            let mut ready = Some(ready);
+            if let Err(error) = run(receiver, &mut ready) {
+                match ready {
+                    // It never started: `start` reports it.
+                    Some(ready) => {
+                        let _ = ready.send(Err(error));
+                    }
+                    None => {
+                        let _ = stopped.send((generation, error));
+                    }
+                }
             }
         })
         .map_err(|error| format!("cannot start the overlay: {error}"))?;
@@ -74,8 +89,7 @@ pub fn start(problems: mpsc::UnboundedSender<String>) -> Result<Sender<Frame>, S
 
 fn run(
     frames: Channel<Frame>,
-    problems: mpsc::UnboundedSender<String>,
-    ready: &std::sync::mpsc::Sender<Result<(), String>>,
+    ready: &mut Option<std::sync::mpsc::Sender<Result<(), String>>>,
 ) -> Result<(), String> {
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("cannot connect to the Wayland display: {error}"))?;
@@ -112,19 +126,21 @@ fn run(
         pool,
         qh,
         connection,
-        problems,
+        failed: None,
         frame: None,
         images: HashMap::new(),
         shown: Vec::new(),
         exit: false,
     };
-    let _ = ready.send(Ok(()));
+    if let Some(ready) = ready.take() {
+        let _ = ready.send(Ok(()));
+    }
     while !overlay.exit {
         event_loop
             .dispatch(None, &mut overlay)
             .map_err(|error| format!("lost the Wayland connection: {error}"))?;
     }
-    Ok(())
+    overlay.failed.map_or(Ok(()), Err)
 }
 
 /// Where a surface goes on its screen, and at what scale.
@@ -157,7 +173,8 @@ struct Overlay {
     pool: SlotPool,
     qh: QueueHandle<Self>,
     connection: Connection,
-    problems: mpsc::UnboundedSender<String>,
+    /// Why it stopped, when something went wrong.
+    failed: Option<String>,
     frame: Option<Frame>,
     /// The current look, drawn once per scale.
     images: HashMap<i32, Image>,
@@ -244,7 +261,7 @@ impl Overlay {
             }
         }
         if let Err(error) = self.connection.flush() {
-            let _ = self.problems.send(format!("lost the Wayland connection: {error}"));
+            self.failed = Some(format!("lost the Wayland connection: {error}"));
             self.exit = true;
         }
     }
