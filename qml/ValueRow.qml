@@ -82,7 +82,9 @@ Rectangle {
                 id: widest
 
                 font: number.font
-                text: `-300${root.suffix}`
+                // The widest value the range has, so the number never shifts
+                // the slider.
+                text: `${root.minimum < 0 ? "-" : ""}${Math.max(Math.abs(root.minimum), Math.abs(root.maximum))}${root.suffix}`
             }
         }
     }

@@ -335,8 +335,8 @@ Item {
             width: parent.width
             icon: "swap_horiz"
             label: "Right"
-            minimum: -300
-            maximum: 300
+            minimum: root.limits.offset?.[0] ?? -2000
+            maximum: root.limits.offset?.[1] ?? 2000
             value: root.payload?.offset_x ?? 0
             reset: 0
             onMoved: value => root.run("position", [`${value}`, `${root.payload?.offset_y ?? 0}`])
@@ -346,8 +346,8 @@ Item {
             width: parent.width
             icon: "swap_vert"
             label: "Down"
-            minimum: -300
-            maximum: 300
+            minimum: root.limits.offset?.[0] ?? -2000
+            maximum: root.limits.offset?.[1] ?? 2000
             value: root.payload?.offset_y ?? 0
             reset: 0
             onMoved: value => root.run("position", [`${root.payload?.offset_x ?? 0}`, `${value}`])
