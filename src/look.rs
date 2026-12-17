@@ -133,15 +133,22 @@ pub fn parse_color(text: &str) -> Option<[u8; 3]> {
     Some([channel(0)?, channel(2)?, channel(4)?])
 }
 
+/// One logical pixel, in the 120ths of a pixel that scales are given in:
+/// 120 is 1x, 180 is 1.5x, 240 is 2x.
+pub const SCALE_ONE: u32 = 120;
+
 /// A drawn crosshair: a square `side` logical pixels wide, whose middle
-/// pixel is the center, in pixels `scale` times as fine.
+/// pixel is the center, in pixels `scale / 120` times as fine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Image {
     /// Logical pixels, always odd.
     pub side: i32,
-    pub scale: i32,
-    /// `side * scale` squared pixels, as the compositor's ARGB8888 takes
-    /// them: blue, green, red, alpha, with the alpha premultiplied.
+    /// In 120ths, see [`SCALE_ONE`].
+    pub scale: u32,
+    /// The buffer's width and height: `side` times the scale, rounded.
+    pub buffer: i32,
+    /// `buffer` squared pixels, as the compositor's ARGB8888 takes them:
+    /// blue, green, red, alpha, with the alpha premultiplied.
     pub pixels: Vec<u8>,
 }
 
@@ -152,9 +159,11 @@ impl Image {
     }
 }
 
-pub fn render(look: &Look, scale: i32) -> Image {
+/// Draws it at `scale`, in 120ths of a pixel per logical pixel.
+pub fn render(look: &Look, scale: u32) -> Image {
     let scale = scale.max(1);
     let (side, pixmap) = draw(look, scale);
+    let buffer = pixmap.width() as i32;
     let mut bytes = pixmap.take();
     // RGBA to the compositor's BGRA.
     for pixel in bytes.as_chunks_mut::<4>().0 {
@@ -164,6 +173,7 @@ pub fn render(look: &Look, scale: i32) -> Image {
     Image {
         side,
         scale,
+        buffer,
         pixels: bytes,
     }
 }
@@ -171,15 +181,16 @@ pub fn render(look: &Look, scale: i32) -> Image {
 /// The crosshair at its real size as a PNG, for the control center's
 /// preview: the same pixels as on screen.
 pub fn preview(look: &Look) -> Option<(i32, Vec<u8>)> {
-    let (side, pixmap) = draw(look, 1);
+    let (side, pixmap) = draw(look, SCALE_ONE);
     pixmap.encode_png().ok().map(|png| (side, png))
 }
 
 /// Draws it, with the opacity applied, in premultiplied RGBA.
-fn draw(look: &Look, scale: i32) -> (i32, Pixmap) {
+fn draw(look: &Look, scale: u32) -> (i32, Pixmap) {
     let e = look.extent();
     let side = 2 * e + 1;
-    let pixels = side * scale;
+    let s = scale as f32 / SCALE_ONE as f32;
+    let pixels = ((side as f32 * s).round() as i32).max(1);
     let mut pixmap = Pixmap::new(pixels as u32, pixels as u32).expect("a crosshair fits in memory");
 
     let [r, g, b] = parse_color(&look.color).unwrap_or([0, 255, 0]);
@@ -188,7 +199,6 @@ fn draw(look: &Look, scale: i32) -> (i32, Pixmap) {
     let mut outline = Paint::default();
     outline.set_color_rgba8(0, 0, 0, 255);
 
-    let s = scale as f32;
     let t = look.thickness;
     let o = look.outline;
     // The lines' band around the center pixel: [lo, hi) on both axes.
@@ -210,13 +220,10 @@ fn draw(look: &Look, scale: i32) -> (i32, Pixmap) {
     if look.dot || look.style == Style::Dot {
         rects.push((lo, lo, hi, hi));
     }
+    // Edges on whole buffer pixels, so the arms stay sharp at any scale.
+    let edge = |at: i32| (at as f32 * s).round();
     let rect = |(x0, y0, x1, y1): (i32, i32, i32, i32), grow: i32| {
-        Rect::from_ltrb(
-            ((x0 - grow) * scale) as f32,
-            ((y0 - grow) * scale) as f32,
-            ((x1 + grow) * scale) as f32,
-            ((y1 + grow) * scale) as f32,
-        )
+        Rect::from_ltrb(edge(x0 - grow), edge(y0 - grow), edge(x1 + grow), edge(y1 + grow))
     };
 
     // Smoothed strokes: the ring and the diagonal arms.
@@ -286,11 +293,13 @@ fn draw(look: &Look, scale: i32) -> (i32, Pixmap) {
 mod tests {
     use super::*;
 
-    /// The pixel at logical (x, y) from the center, as [b, g, r, a].
+    /// The pixel at logical (x, y) from the center, as [b, g, r, a]: the
+    /// buffer pixel under that logical pixel's middle.
     fn at(image: &Image, x: i32, y: i32) -> [u8; 4] {
-        let px = (image.center() + x) * image.scale;
-        let py = (image.center() + y) * image.scale;
-        let i = ((py * image.side * image.scale + px) * 4) as usize;
+        let s = image.scale as f32 / SCALE_ONE as f32;
+        let px = (((image.center() + x) as f32 + 0.5) * s) as i32;
+        let py = (((image.center() + y) as f32 + 0.5) * s) as i32;
+        let i = ((py * image.buffer + px) * 4) as usize;
         [image.pixels[i], image.pixels[i + 1], image.pixels[i + 2], image.pixels[i + 3]]
     }
 
@@ -304,7 +313,7 @@ mod tests {
             thickness: 1,
             ..Look::default()
         };
-        let image = render(&look, 1);
+        let image = render(&look, 120);
         assert_eq!(image.side % 2, 1);
         assert_eq!(at(&image, 0, 0), CLEAR);
         // The gap is 4 and the arms start right after it.
@@ -325,7 +334,7 @@ mod tests {
             outline: 0,
             ..Look::default()
         };
-        let image = render(&look, 1);
+        let image = render(&look, 120);
         assert_eq!(at(&image, 0, -5), CLEAR);
         assert_eq!(at(&image, 0, 5), GREEN);
     }
@@ -339,10 +348,10 @@ mod tests {
             color: "#ff0000".to_owned(),
             ..Look::default()
         };
-        let image = render(&look, 1);
+        let image = render(&look, 120);
         assert_eq!(at(&image, 0, 0), [0, 0, 255, 255]);
         assert_eq!(at(&image, 1, 0), CLEAR);
-        let dotted = render(&Look { dot: true, ..Look::default() }, 1);
+        let dotted = render(&Look { dot: true, ..Look::default() }, 120);
         assert_eq!(at(&dotted, 0, 0), GREEN);
     }
 
@@ -353,7 +362,7 @@ mod tests {
             opacity: 50,
             ..Look::default()
         };
-        let image = render(&look, 1);
+        let image = render(&look, 120);
         assert_eq!(at(&image, 5, 0), [0, 128, 0, 128]);
         assert_eq!(at(&image, 4, 0), [0, 0, 0, 128]);
     }
@@ -366,7 +375,7 @@ mod tests {
             outline: 0,
             ..Look::default()
         };
-        let image = render(&look, 1);
+        let image = render(&look, 120);
         assert_eq!(at(&image, 0, 0)[3], 0);
         assert!(at(&image, 10, 0)[3] > 200);
         assert!(at(&image, 0, -10)[3] > 200);
@@ -375,17 +384,39 @@ mod tests {
 
     #[test]
     fn scale_makes_every_pixel_finer() {
-        let one = render(&Look::default(), 1);
-        let two = render(&Look::default(), 2);
+        let one = render(&Look::default(), 120);
+        let two = render(&Look::default(), 240);
         assert_eq!(one.side, two.side);
         assert_eq!(two.pixels.len(), one.pixels.len() * 4);
         assert_eq!(at(&two, 6, 0), GREEN);
     }
 
     #[test]
+    fn a_fractional_scale_rounds_the_buffer_and_keeps_the_shape() {
+        let look = Look {
+            thickness: 1,
+            ..Look::default()
+        };
+        let one = render(&look, 120);
+        let half = render(&look, 180);
+        assert_eq!(one.side, half.side);
+        assert_eq!(half.buffer, (half.side as f32 * 1.5).round() as i32);
+        assert_eq!(half.pixels.len(), (half.buffer * half.buffer * 4) as usize);
+        assert_eq!(at(&half, 0, 0), CLEAR);
+        assert_eq!(at(&half, 6, 0), GREEN);
+        assert_eq!(at(&half, 0, -6), GREEN);
+        // Every pixel is either fully in or fully out of an arm: no blur.
+        let row = (half.center() as f32 * 1.5) as i32;
+        for x in 0..half.buffer {
+            let alpha = half.pixels[((row * half.buffer + x) * 4 + 3) as usize];
+            assert!(alpha == 0 || alpha == 255, "pixel {x} has alpha {alpha}");
+        }
+    }
+
+    #[test]
     fn the_preview_is_a_png_of_the_same_size() {
         let (side, png) = preview(&Look::default()).unwrap();
-        assert_eq!(side, render(&Look::default(), 1).side);
+        assert_eq!(side, render(&Look::default(), 120).side);
         assert_eq!(&png[1..4], b"PNG");
     }
 

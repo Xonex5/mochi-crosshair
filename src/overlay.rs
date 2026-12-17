@@ -6,6 +6,11 @@
 //!
 //! It runs on a thread of its own with a calloop loop, and gets each new
 //! [`Frame`] over a channel.
+//!
+//! With `wp_fractional_scale_v1` and `wp_viewporter`, it draws at the scale
+//! the compositor prefers for each surface, like 1.25 or 1.5, so the
+//! compositor doesn't resample it. Without them it draws at the output's
+//! whole scale.
 
 use std::collections::HashMap;
 
@@ -20,9 +25,16 @@ use smithay_client_toolkit::{
         },
         calloop_wayland_source::WaylandSource,
         client::{
-            Connection, QueueHandle,
+            Connection, Dispatch, QueueHandle, delegate_noop,
             globals::registry_queue_init,
             protocol::{wl_output, wl_shm, wl_surface},
+        },
+        protocols::wp::{
+            fractional_scale::v1::client::{
+                wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+                wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+            },
+            viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -41,7 +53,7 @@ use smithay_client_toolkit::{
 };
 use tokio::sync::mpsc;
 
-use crate::look::{self, Image, Look};
+use crate::look::{self, Image, Look, SCALE_ONE};
 
 /// What to show, and where.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,6 +115,11 @@ fn run(
     let shm = Shm::bind(&globals, &qh).map_err(|_| "the compositor has no wl_shm".to_owned())?;
     let pool = SlotPool::new(64 * 64 * 4, &shm)
         .map_err(|error| format!("cannot share memory with the compositor: {error}"))?;
+    // Fractional scales need both: the scale to draw at, and a viewport to
+    // show the larger buffer at the surface's logical size.
+    let fractional = globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok();
+    let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
+    let fractional = fractional.zip(viewporter);
 
     let mut event_loop: EventLoop<Overlay> =
         EventLoop::try_new().map_err(|error| format!("cannot start the event loop: {error}"))?;
@@ -124,6 +141,7 @@ fn run(
         layer_shell,
         shm,
         pool,
+        fractional,
         qh,
         connection,
         failed: None,
@@ -149,7 +167,8 @@ struct Placement {
     side: i32,
     left: i32,
     top: i32,
-    scale: i32,
+    /// In 120ths, see [`SCALE_ONE`].
+    scale: u32,
 }
 
 /// The crosshair on one screen.
@@ -162,6 +181,20 @@ struct Shown {
     drawn: Option<Look>,
     /// Kept until the next one replaces it: the compositor may still read it.
     _buffer: Option<Buffer>,
+    /// With fractional scaling: the surface's preferred scale, and its
+    /// viewport.
+    fractional: Option<(WpFractionalScaleV1, WpViewport)>,
+    /// The scale the compositor prefers for it, in 120ths, once it said.
+    preferred: Option<u32>,
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        if let Some((scale, viewport)) = self.fractional.take() {
+            scale.destroy();
+            viewport.destroy();
+        }
+    }
 }
 
 struct Overlay {
@@ -171,13 +204,15 @@ struct Overlay {
     layer_shell: LayerShell,
     shm: Shm,
     pool: SlotPool,
+    /// When the compositor has both.
+    fractional: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
     qh: QueueHandle<Self>,
     connection: Connection,
     /// Why it stopped, when something went wrong.
     failed: Option<String>,
     frame: Option<Frame>,
     /// The current look, drawn once per scale.
-    images: HashMap<i32, Image>,
+    images: HashMap<u32, Image>,
     shown: Vec<Shown>,
     exit: bool,
 }
@@ -191,15 +226,15 @@ impl Overlay {
         self.sync();
     }
 
-    fn image(&mut self, scale: i32) -> &Image {
+    fn image(&mut self, scale: u32) -> &Image {
         let look = self.frame.as_ref().map(|f| f.look.clone()).unwrap_or_default();
         self.images
             .entry(scale)
             .or_insert_with(|| look::render(&look, scale))
     }
 
-    /// The screen's output, its logical size and its scale.
-    fn screen(&self, name: &str) -> Option<(wl_output::WlOutput, (i32, i32), i32)> {
+    /// The screen's output, its logical size and its whole scale, in 120ths.
+    fn screen(&self, name: &str) -> Option<(wl_output::WlOutput, (i32, i32), u32)> {
         self.outputs.outputs().find_map(|output| {
             let info = self.outputs.info(&output)?;
             if info.name.as_deref() != Some(name) {
@@ -210,7 +245,7 @@ impl Overlay {
                 let mode = info.modes.iter().find(|mode| mode.current)?;
                 Some((mode.dimensions.0 / scale, mode.dimensions.1 / scale))
             })?;
-            Some((output, size, scale))
+            Some((output, size, scale.unsigned_abs() * SCALE_ONE))
         })
     }
 
@@ -227,6 +262,9 @@ impl Overlay {
                 self.shown.retain(|shown| &shown.screen != name);
                 continue;
             };
+            let index = self.shown.iter().position(|shown| &shown.screen == name);
+            // The surface's own scale once the compositor gave one.
+            let scale = index.and_then(|i| self.shown[i].preferred).unwrap_or(scale);
             let (side, center) = {
                 let image = self.image(scale);
                 (image.side, image.center())
@@ -237,7 +275,7 @@ impl Overlay {
                 top: height / 2 - center + frame.offset.1,
                 scale,
             };
-            if let Some(index) = self.shown.iter().position(|shown| &shown.screen == name) {
+            if let Some(index) = index {
                 let shown = &mut self.shown[index];
                 let before = shown.placement;
                 if before != placement {
@@ -283,6 +321,13 @@ impl Overlay {
         if let Ok(region) = Region::new(&self.compositor) {
             layer.wl_surface().set_input_region(Some(region.wl_region()));
         }
+        let fractional = self.fractional.as_ref().map(|(manager, viewporter)| {
+            let surface = layer.wl_surface();
+            (
+                manager.get_fractional_scale(surface, &self.qh, ()),
+                viewporter.get_viewport(surface, &self.qh, ()),
+            )
+        });
         place(&layer, placement);
         layer.commit();
         self.shown.push(Shown {
@@ -292,6 +337,8 @@ impl Overlay {
             configured: false,
             drawn: None,
             _buffer: None,
+            fractional,
+            preferred: None,
         });
     }
 
@@ -301,7 +348,7 @@ impl Overlay {
         };
         let scale = self.shown[index].placement.scale;
         let image = self.image(scale).clone();
-        let pixels = image.side * image.scale;
+        let pixels = image.buffer;
         let (buffer, canvas) = match self.pool.create_buffer(
             pixels,
             pixels,
@@ -317,7 +364,15 @@ impl Overlay {
         canvas[..image.pixels.len()].copy_from_slice(&image.pixels);
         let shown = &mut self.shown[index];
         let surface = shown.layer.wl_surface();
-        surface.set_buffer_scale(scale);
+        match &shown.fractional {
+            // The buffer at the scale, shown at the logical size.
+            Some((_, viewport)) => {
+                surface.set_buffer_scale(1);
+                viewport.set_destination(image.side, image.side);
+            }
+            // Only whole scales come without a viewport.
+            None => surface.set_buffer_scale((scale / SCALE_ONE).max(1) as i32),
+        }
         surface.damage_buffer(0, 0, pixels, pixels);
         if let Err(error) = buffer.attach_to(surface) {
             eprintln!("cannot show the crosshair: {error}");
@@ -328,6 +383,44 @@ impl Overlay {
         shown._buffer = Some(buffer);
     }
 }
+
+impl Overlay {
+    /// The compositor prefers another scale for a surface: draw it again at
+    /// that scale.
+    fn preferred_scale(&mut self, proxy: &WpFractionalScaleV1, scale: u32) {
+        let Some(shown) = self
+            .shown
+            .iter_mut()
+            .find(|shown| shown.fractional.as_ref().is_some_and(|(own, _)| own == proxy))
+        else {
+            return;
+        };
+        if shown.preferred != Some(scale) {
+            shown.preferred = Some(scale.max(1));
+            self.sync();
+        }
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for Overlay {
+    fn event(
+        overlay: &mut Self,
+        proxy: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            overlay.preferred_scale(proxy, scale);
+        }
+    }
+}
+
+// These have no events.
+delegate_noop!(Overlay: WpFractionalScaleManagerV1);
+delegate_noop!(Overlay: WpViewporter);
+delegate_noop!(Overlay: WpViewport);
 
 fn place(layer: &LayerSurface, placement: Placement) {
     layer.set_size(placement.side as u32, placement.side as u32);
