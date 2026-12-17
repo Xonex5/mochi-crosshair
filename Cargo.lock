@@ -252,8 +252,8 @@ dependencies = [
 
 [[package]]
 name = "mochi-protocol"
-version = "0.2.1"
-source = "git+https://github.com/Xonex5/mochi?rev=ecc9263c1c1f3ff4f44f3aa34191b685cc432814#ecc9263c1c1f3ff4f44f3aa34191b685cc432814"
+version = "0.4.8"
+source = "git+https://github.com/DavidutzDev/mochi?tag=v0.4.8#ea1e48274761db791232fbe7d8876a692769549b"
 dependencies = [
  "schemars",
  "serde",
@@ -263,8 +263,8 @@ dependencies = [
 
 [[package]]
 name = "mochi-sdk"
-version = "0.2.1"
-source = "git+https://github.com/Xonex5/mochi?rev=ecc9263c1c1f3ff4f44f3aa34191b685cc432814#ecc9263c1c1f3ff4f44f3aa34191b685cc432814"
+version = "0.4.8"
+source = "git+https://github.com/DavidutzDev/mochi?tag=v0.4.8#ea1e48274761db791232fbe7d8876a692769549b"
 dependencies = [
  "mochi-protocol",
  "serde",
