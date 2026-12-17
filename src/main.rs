@@ -167,17 +167,19 @@ impl Crosshair {
             }
             "move" => {
                 let (x, y) = self.saved.offset;
-                self.saved.offset = clamp_offset((
-                    x + args.int("dx").unwrap_or(0) as i32,
-                    y + args.int("dy").unwrap_or(0) as i32,
-                ));
+                let dx = args.int("dx").unwrap_or(0);
+                let dy = args.int("dy").unwrap_or(0);
+                self.saved.offset = (
+                    clamp_axis(i64::from(x).saturating_add(dx)),
+                    clamp_axis(i64::from(y).saturating_add(dy)),
+                );
                 Ok(())
             }
             "position" => {
-                self.saved.offset = clamp_offset((
-                    args.int("x").unwrap_or(0) as i32,
-                    args.int("y").unwrap_or(0) as i32,
-                ));
+                self.saved.offset = (
+                    clamp_axis(args.int("x").unwrap_or(0)),
+                    clamp_axis(args.int("y").unwrap_or(0)),
+                );
                 Ok(())
             }
             "center" => {
@@ -357,21 +359,38 @@ impl Crosshair {
     }
 }
 
-/// `12` sets it, `+2` and `-2` move it; kept in `limits`.
+/// `12` sets it, `+2` and `-2` move it; kept in `limits`. Any whole number
+/// is taken, however large: it ends up at the nearest limit.
 fn number(text: &str, value: &mut i32, limits: (i32, i32)) -> Result<(), String> {
     let text = text.trim().trim_end_matches('%');
+    let unsigned = |digits: &str| {
+        let whole = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        whole.then(|| digits.parse::<i64>().unwrap_or(i64::MAX))
+    };
+    let current = i64::from(*value);
     let parsed = match text.as_bytes().first() {
-        Some(b'+') => text[1..].parse::<i32>().ok().map(|delta| *value + delta),
-        Some(b'-') => text[1..].parse::<i32>().ok().map(|delta| *value - delta),
-        _ => text.parse::<i32>().ok(),
+        Some(b'+') => unsigned(&text[1..]).map(|delta| current.saturating_add(delta)),
+        Some(b'-') => unsigned(&text[1..]).map(|delta| current.saturating_sub(delta)),
+        _ => unsigned(text),
     };
     let new = parsed.ok_or_else(|| format!("{text:?} isn't a number: give 8, +2 or -2"))?;
-    *value = new.clamp(limits.0, limits.1);
+    *value = clamp_to(new, limits);
     Ok(())
 }
 
+/// `value` kept in `limits`, which fit in an i32.
+fn clamp_to(value: i64, (min, max): (i32, i32)) -> i32 {
+    // In range after the clamp, so the conversion can't fail.
+    i32::try_from(value.clamp(i64::from(min), i64::from(max))).unwrap_or(min)
+}
+
+/// One axis of the offset, kept within `OFFSET_MAX` of the center.
+fn clamp_axis(value: i64) -> i32 {
+    clamp_to(value, (-OFFSET_MAX, OFFSET_MAX))
+}
+
 fn clamp_offset((x, y): (i32, i32)) -> (i32, i32) {
-    (x.clamp(-OFFSET_MAX, OFFSET_MAX), y.clamp(-OFFSET_MAX, OFFSET_MAX))
+    (clamp_axis(x.into()), clamp_axis(y.into()))
 }
 
 /// The compositor's screens, leaving out Mochi's own virtual ones.
@@ -429,6 +448,21 @@ mod tests {
         number("999", &mut value, look::SIZE).unwrap();
         assert_eq!(value, 64);
         assert!(number("big", &mut value, look::SIZE).is_err());
+    }
+
+    #[test]
+    fn huge_numbers_stop_at_the_limits() {
+        let mut value = 8;
+        number("+2147483647", &mut value, look::SIZE).unwrap();
+        assert_eq!(value, 64);
+        number("-99999999999999999999999", &mut value, look::SIZE).unwrap();
+        assert_eq!(value, 0);
+        number("4294967300", &mut value, look::SIZE).unwrap();
+        assert_eq!(value, 64);
+        assert!(number("+-3", &mut value, look::SIZE).is_err());
+        assert_eq!(clamp_axis(i64::MAX), OFFSET_MAX);
+        assert_eq!(clamp_axis(i64::from(i32::MAX) + 5), OFFSET_MAX);
+        assert_eq!(clamp_axis(i64::MIN), -OFFSET_MAX);
     }
 
     #[test]
