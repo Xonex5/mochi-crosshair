@@ -1,0 +1,16 @@
+{
+  "local": {
+    "names": {"cross": "Cross", "t": "T", "x": "X", "circle": "Circle", "dot": "Dot"}
+  },
+  "hidden": "=!payload.available",
+  "root": {
+    "type": "tile",
+    "height": "row",
+    "horizontal": true,
+    "icon": "gps_fixed",
+    "title": "Crosshair",
+    "subtitle": "=!payload.available ? 'Unavailable' : payload.visible ? (local.names[payload.style] ?? 'On') : 'Off'",
+    "checked": "=payload.available && payload.visible",
+    "on-click": {"command": ["crosshair", "toggle"]}
+  }
+}

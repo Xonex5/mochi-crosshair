@@ -1,0 +1,433 @@
+{
+  "local": {
+    "typed": null,
+    "typed_over": null,
+    "tries": 0,
+    "values": [
+      {"key": "size", "icon": "straighten", "label": "Length", "unit": " px", "step": 1},
+      {"key": "thickness", "icon": "line_weight", "label": "Thickness", "unit": " px", "step": 1},
+      {"key": "gap", "icon": "space_bar", "label": "Gap", "unit": " px", "step": 1},
+      {"key": "outline", "icon": "border_outer", "label": "Outline", "unit": " px", "step": 1},
+      {"key": "opacity", "icon": "opacity", "label": "Opacity", "unit": "%", "step": 5}
+    ]
+  },
+  "root": {
+    "type": "column",
+    "width": "fill",
+    "align": "stretch",
+    "children": [
+      {
+        "type": "column",
+        "if": "=!payload.available",
+        "height": 60,
+        "align": "center",
+        "justify": "center",
+        "children": [
+          {
+            "type": "text",
+            "text": "=payload.problem ?? \"The crosshair can't show: the compositor has no layer shell\"",
+            "color": "muted",
+            "wrap": true,
+            "align": "center"
+          }
+        ]
+      },
+      {
+        "type": "column",
+        "if": "=payload.available",
+        "gap": "small",
+        "align": "stretch",
+        "children": [
+          {
+            "type": "row",
+            "height": "control",
+            "gap": "small",
+            "children": [
+              {"type": "symbol", "name": "gps_fixed", "size": 19, "color": "=payload.visible ? 'accent' : 'muted'"},
+              {
+                "type": "text",
+                "text": "=payload.visible ? 'Crosshair is on' : 'Crosshair is off'",
+                "size": "title",
+                "weight": "title",
+                "grow": true
+              },
+              {"type": "switch", "checked": "=payload.visible", "on-change": {"command": ["crosshair", "toggle"]}}
+            ]
+          },
+          {
+            "type": "row",
+            "gap": "medium",
+            "align": "start",
+            "children": [
+              {
+                "type": "stack",
+                "if": "=payload.preview.shown",
+                "children": [
+                  {"type": "image", "source": "=payload.preview.before ?? payload.preview.shown", "size": 150},
+                  {"type": "image", "source": "=payload.preview.shown", "size": 150}
+                ]
+              },
+              {
+                "type": "column",
+                "grow": true,
+                "gap": "small",
+                "align": "stretch",
+                "children": [
+                  {
+                    "type": "row",
+                    "padding-y": "tiny",
+                    "children": [{"type": "text", "text": "Shape", "size": "caption", "weight": "title", "color": "muted"}]
+                  },
+                  {
+                    "type": "segmented",
+                    "value": "=payload.style",
+                    "options": [
+                      {"value": "cross", "label": "Cross"},
+                      {"value": "t", "label": "T"},
+                      {"value": "x", "label": "X"},
+                      {"value": "circle", "label": "Circle"},
+                      {"value": "dot", "label": "Dot"}
+                    ],
+                    "on-change": {"command": ["crosshair", "style", "=value"]}
+                  },
+                  {
+                    "type": "list-row",
+                    "if": "=payload.style != 'dot'",
+                    "icon": "fiber_manual_record",
+                    "title": "Center dot",
+                    "subtitle": "A dot in the middle, as thick as the lines",
+                    "flat": true,
+                    "on-click": {"command": ["crosshair", "dot", "=payload.dot ? 'off' : 'on'"]},
+                    "trailing": {
+                      "type": "switch",
+                      "checked": "=payload.dot",
+                      "on-change": {"command": ["crosshair", "dot", "=value ? 'on' : 'off'"]}
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "for": "=local.values",
+            "key": "=item.key",
+            "if": "=item.key == 'size' ? payload.style != 'dot' : item.key == 'gap' ? payload.style != 'dot' && payload.style != 'circle' : true",
+            "height": "row",
+            "gap": "small",
+            "padding-x": "small",
+            "radius": "field",
+            "background": "surface",
+            "children": [
+              {
+                "type": "icon-button",
+                "icon": "=item.icon",
+                "on-click": {"command": ["crosshair", "=item.key", "=payload.defaults[item.key]"]}
+              },
+              {
+                "type": "text",
+                "text": "=item.key == 'size' && payload.style == 'circle' ? 'Radius' : item.label",
+                "width": 68
+              },
+              {
+                "type": "icon-button",
+                "icon": "minus",
+                "on-click": {"command": ["crosshair", "=item.key", "=format('-{}', item.step)"]}
+              },
+              {
+                "type": "slider",
+                "grow": true,
+                "value": "=(payload[item.key] - payload.limits[item.key][0]) / max(1, payload.limits[item.key][1] - payload.limits[item.key][0])",
+                "on-change": {
+                  "command": [
+                    "crosshair",
+                    "=item.key",
+                    "=round(payload.limits[item.key][0] + value * (payload.limits[item.key][1] - payload.limits[item.key][0]))"
+                  ]
+                }
+              },
+              {
+                "type": "icon-button",
+                "icon": "plus",
+                "on-click": {"command": ["crosshair", "=item.key", "=format('+{}', item.step)"]}
+              },
+              {
+                "type": "row",
+                "width": 52,
+                "justify": "end",
+                "children": [
+                  {
+                    "type": "rolling-text",
+                    "text": "=format('{}{}', payload[item.key], item.unit)",
+                    "size": "caption",
+                    "weight": "label",
+                    "color": "muted"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "padding-y": "tiny",
+            "children": [{"type": "text", "text": "Color", "size": "caption", "weight": "title", "color": "muted"}]
+          },
+          {
+            "type": "row",
+            "gap": "small",
+            "children": [
+              {
+                "type": "row",
+                "for": "=payload.swatches",
+                "key": "=item.color",
+                "on-click": {"command": ["crosshair", "color", "=item.color"]},
+                "children": [
+                  {
+                    "type": "stack",
+                    "children": [
+                      {
+                        "type": "column",
+                        "width": 30,
+                        "height": 30,
+                        "radius": "full",
+                        "background": "=item.color == payload.color ? 'accent' : 'muted'",
+                        "children": []
+                      },
+                      {"type": "image", "source": "=item.image", "size": "=item.color == payload.color ? 24 : 28"}
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "height": "row",
+            "gap": "small",
+            "padding-x": "small",
+            "radius": "field",
+            "background": "surface",
+            "children": [
+              {
+                "type": "row",
+                "width": 32,
+                "justify": "center",
+                "children": [
+                  {
+                    "type": "stack",
+                    "children": [
+                      {
+                        "type": "column",
+                        "width": 22,
+                        "height": 22,
+                        "radius": "full",
+                        "background": "muted",
+                        "children": []
+                      },
+                      {
+                        "type": "image",
+                        "source": "=payload.color_image.before ?? payload.color_image.shown",
+                        "size": 20
+                      },
+                      {"type": "image", "source": "=payload.color_image.shown", "size": 20}
+                    ]
+                  }
+                ]
+              },
+              {"type": "text", "text": "Hue", "width": 108},
+              {
+                "type": "slider",
+                "grow": true,
+                "value": "=payload.hue",
+                "on-change": {"command": ["crosshair", "hue", "=value"]}
+              },
+              {
+                "type": "text-field",
+                "for": "=[local.tries]",
+                "key": "=item",
+                "width": 92,
+                "text": "=payload.color",
+                "on-change": [{"set": "typed", "value": "=value"}, {"set": "typed_over", "value": "=payload.color"}],
+                "on-submit": [
+                  {"command": ["crosshair", "color", "=value"]},
+                  {"set": "typed", "value": null},
+                  {"set": "tries", "value": "=local.tries + 1"}
+                ]
+              },
+              {
+                "type": "icon-button",
+                "icon": "check",
+                "disabled": "=local.typed == null || local.typed_over != payload.color || local.typed == payload.color",
+                "on-click": [
+                  {"command": ["crosshair", "color", "=local.typed"]},
+                  {"set": "typed", "value": null},
+                  {"set": "tries", "value": "=local.tries + 1"}
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "padding-y": "tiny",
+            "children": [{"type": "text", "text": "Position", "size": "caption", "weight": "title", "color": "muted"}]
+          },
+          {
+            "type": "row",
+            "height": "row",
+            "gap": "small",
+            "padding-x": "small",
+            "radius": "field",
+            "background": "surface",
+            "children": [
+              {
+                "type": "icon-button",
+                "icon": "swap_horiz",
+                "on-click": {"command": ["crosshair", "position", "0", "=payload.offset_y"]}
+              },
+              {"type": "text", "text": "Right", "width": 68},
+              {"type": "icon-button", "icon": "minus", "on-click": {"command": ["crosshair", "move", "-1", "0"]}},
+              {
+                "type": "slider",
+                "grow": true,
+                "value": "=(payload.offset_x - payload.limits.offset[0]) / max(1, (payload.limits.offset[1] - payload.limits.offset[0]))",
+                "on-change": {
+                  "command": [
+                    "crosshair",
+                    "position",
+                    "=round(payload.limits.offset[0] + value * (payload.limits.offset[1] - payload.limits.offset[0]))",
+                    "=payload.offset_y"
+                  ]
+                }
+              },
+              {"type": "icon-button", "icon": "plus", "on-click": {"command": ["crosshair", "move", "1", "0"]}},
+              {
+                "type": "row",
+                "width": 52,
+                "justify": "end",
+                "children": [
+                  {
+                    "type": "rolling-text",
+                    "text": "=format('{} px', payload.offset_x)",
+                    "size": "caption",
+                    "weight": "label",
+                    "color": "muted"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "height": "row",
+            "gap": "small",
+            "padding-x": "small",
+            "radius": "field",
+            "background": "surface",
+            "children": [
+              {
+                "type": "icon-button",
+                "icon": "swap_vert",
+                "on-click": {"command": ["crosshair", "position", "=payload.offset_x", "0"]}
+              },
+              {"type": "text", "text": "Down", "width": 68},
+              {"type": "icon-button", "icon": "minus", "on-click": {"command": ["crosshair", "move", "0", "-1"]}},
+              {
+                "type": "slider",
+                "grow": true,
+                "value": "=(payload.offset_y - payload.limits.offset[0]) / max(1, (payload.limits.offset[1] - payload.limits.offset[0]))",
+                "on-change": {
+                  "command": [
+                    "crosshair",
+                    "position",
+                    "=payload.offset_x",
+                    "=round(payload.limits.offset[0] + value * (payload.limits.offset[1] - payload.limits.offset[0]))"
+                  ]
+                }
+              },
+              {"type": "icon-button", "icon": "plus", "on-click": {"command": ["crosshair", "move", "0", "1"]}},
+              {
+                "type": "row",
+                "width": 52,
+                "justify": "end",
+                "children": [
+                  {
+                    "type": "rolling-text",
+                    "text": "=format('{} px', payload.offset_y)",
+                    "size": "caption",
+                    "weight": "label",
+                    "color": "muted"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "height": 44,
+            "padding": "tiny",
+            "radius": "full",
+            "background": "surface",
+            "align": "stretch",
+            "children": [
+              {
+                "type": "row",
+                "for": "=['focused', 'all']",
+                "key": "=item",
+                "grow": true,
+                "justify": "center",
+                "radius": "full",
+                "background": "=item == payload.screen ? 'foreground' : 'transparent'",
+                "on-click": {"command": ["crosshair", "screen", "=item"]},
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "=item == 'all' ? 'All' : 'Focused screen'",
+                    "weight": "title",
+                    "color": "=item == payload.screen ? 'background' : 'foreground'"
+                  }
+                ]
+              },
+              {
+                "type": "row",
+                "for": "=payload.screens",
+                "key": "=item",
+                "grow": true,
+                "justify": "center",
+                "radius": "full",
+                "background": "=item == payload.screen ? 'foreground' : 'transparent'",
+                "on-click": {"command": ["crosshair", "screen", "=item"]},
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "=item",
+                    "weight": "title",
+                    "color": "=item == payload.screen ? 'background' : 'foreground'"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "gap": "small",
+            "padding-y": "tiny",
+            "children": [
+              {
+                "type": "button",
+                "text": "Center",
+                "icon": "filter_center_focus",
+                "on-click": {"command": ["crosshair", "center"]}
+              },
+              {
+                "type": "button",
+                "text": "Reset to default",
+                "icon": "restart_alt",
+                "on-click": {"command": ["crosshair", "reset"]}
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

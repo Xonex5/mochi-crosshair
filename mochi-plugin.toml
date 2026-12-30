@@ -5,7 +5,7 @@
 [plugin]
 id = "crosshair"
 name = "Crosshair"
-version = "0.1.0"
+version = "0.2.0"
 description = "A crosshair over games, with its style, size, color and place to change"
 authors = ["Xonex5"]
 api = 1
@@ -59,6 +59,11 @@ args = [{ name = "state", kind = "choice", choices = ["on", "off", "toggle"] }]
 name = "color"
 description = "Its color, as #rrggbb"
 args = [{ name = "color", description = "Like #00ff00" }]
+
+[[actions]]
+name = "hue"
+description = "Its color by hue, at full strength, as the page's slider does"
+args = [{ name = "position", kind = "float", description = "From 0, red, through green and blue to 1, red again" }]
 
 [[actions]]
 name = "outline"

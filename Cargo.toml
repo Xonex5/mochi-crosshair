@@ -1,6 +1,6 @@
 [package]
 name = "mochi-plugin-crosshair"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -10,7 +10,7 @@ name = "crosshair"
 path = "src/main.rs"
 
 [dependencies]
-mochi-sdk = { git = "https://github.com/DavidutzDev/mochi", tag = "v0.4.8" }
+mochi-sdk = { git = "https://github.com/DavidutzDev/mochi", tag = "v0.5.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }

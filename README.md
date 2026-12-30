@@ -18,6 +18,8 @@ On Hyprland, a surface on the overlay layer can block direct scanout, where the 
 
 ## Installation
 
+It needs Mochi 0.5.0 or newer. The last version for Mochi 0.4.8 is commit `1506d48`.
+
 Clone into your Mochi plugins directory:
 
 ```sh
@@ -76,4 +78,4 @@ hl.bind("SUPER + SHIFT + X", hl.dsp.exec_cmd("mochi ipc crosshair next"))
 
 ## Editing the card or page
 
-An installed Mochi compiles the views once. After changing `qml/`, run `systemctl --user restart mochid` to see the change.
+An installed Mochi reads each view once. After changing `views/`, run `systemctl --user restart mochid` to see the change.

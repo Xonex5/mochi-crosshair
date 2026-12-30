@@ -6,7 +6,7 @@
 //! crosshair doesn't show its outline through the color.
 
 use serde::{Deserialize, Serialize};
-use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -108,6 +108,21 @@ impl Look {
         self
     }
 
+    /// A file name for this look's preview, the same for the same look.
+    pub fn preview_name(&self) -> String {
+        format!(
+            "preview-{}-{}-{}-{}-{}-{}-{}-{}.png",
+            self.style.name(),
+            self.size,
+            self.thickness,
+            self.gap,
+            if self.dot { "dot" } else { "open" },
+            self.color.trim_start_matches('#'),
+            self.outline,
+            self.opacity
+        )
+    }
+
     /// How far the shape reaches from the center pixel, outline and a
     /// pixel of room included.
     fn extent(&self) -> i32 {
@@ -134,6 +149,39 @@ pub fn parse_color(text: &str) -> Option<[u8; 3]> {
     }
     let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
     Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+/// A color as `#rrggbb`.
+pub fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// A color's hue from 0 to 1, red at both ends; 0 for a grey.
+pub fn hue([r, g, b]: [u8; 3]) -> f64 {
+    let [r, g, b] = [r, g, b].map(f64::from);
+    let most = r.max(g).max(b);
+    let spread = most - r.min(g).min(b);
+    if spread == 0.0 {
+        return 0.0;
+    }
+    let sixths = if most == r {
+        ((g - b) / spread).rem_euclid(6.0)
+    } else if most == g {
+        (b - r) / spread + 2.0
+    } else {
+        (r - g) / spread + 4.0
+    };
+    sixths / 6.0
+}
+
+/// The color of a hue from 0 to 1, at full strength.
+pub fn full_color(hue: f64) -> [u8; 3] {
+    let sixths = hue.clamp(0.0, 1.0) * 6.0;
+    [5.0, 3.0, 1.0].map(|shift| {
+        let place = (shift + sixths).rem_euclid(6.0);
+        let strength = 1.0 - place.min(4.0 - place).clamp(0.0, 1.0);
+        (strength * 255.0).round() as u8
+    })
 }
 
 /// One logical pixel, in the 120ths of a pixel that scales are given in:
@@ -181,11 +229,74 @@ pub fn render(look: &Look, scale: u32) -> Image {
     }
 }
 
-/// The crosshair at its real size as a PNG, for the control center's
-/// preview: the same pixels as on screen.
-pub fn preview(look: &Look) -> Option<(i32, Vec<u8>)> {
+/// The preview's width and height in pixels. The page shows it at half that,
+/// so it stays sharp on a screen at twice the scale.
+const PREVIEW: i32 = 300;
+/// The most one crosshair pixel is enlarged in the preview.
+const PREVIEW_ZOOM: i32 = 12;
+/// What's behind the crosshair in the preview: a grey, so a black outline
+/// and white both show.
+const PREVIEW_GREY: [u8; 3] = [0x4a, 0x4a, 0x4f];
+
+/// The crosshair's own pixels enlarged on grey, as a PNG for the control
+/// center's page. Each pixel is a whole block, because the page's images are
+/// smoothed when they're enlarged there.
+pub fn preview(look: &Look) -> Option<Vec<u8>> {
     let (side, pixmap) = draw(look, SCALE_ONE);
-    pixmap.encode_png().ok().map(|png| (side, png))
+    let zoom = preview_zoom(side);
+    let corner = (PREVIEW - side * zoom) / 2;
+    let mut enlarged = Pixmap::new(PREVIEW as u32, PREVIEW as u32)?;
+    let blocks = enlarged.data_mut().as_chunks_mut::<4>().0;
+    let source = pixmap.data().as_chunks::<4>().0;
+    for (at, block) in (0..).zip(blocks) {
+        let x = (at % PREVIEW - corner).div_euclid(zoom);
+        let y = (at / PREVIEW - corner).div_euclid(zoom);
+        let inside = (0..side).contains(&x) && (0..side).contains(&y);
+        let [r, g, b, a] = if inside {
+            source[(y * side + x) as usize]
+        } else {
+            [0; 4]
+        };
+        // The crosshair is premultiplied: only the grey takes the alpha.
+        let over = |color: u8, grey: u8| {
+            color.saturating_add((u32::from(grey) * u32::from(255 - a) / 255) as u8)
+        };
+        let [grey_r, grey_g, grey_b] = PREVIEW_GREY;
+        *block = [over(r, grey_r), over(g, grey_g), over(b, grey_b), 255];
+    }
+    enlarged.encode_png().ok()
+}
+
+/// How many times a crosshair `side` pixels wide is enlarged: an even
+/// number, so its blocks are whole pixels at the preview's half size too,
+/// but 1 for the few that only fit as they are.
+fn preview_zoom(side: i32) -> i32 {
+    match PREVIEW / side.max(1) {
+        0 | 1 => 1,
+        zoom => (zoom / 2 * 2).min(PREVIEW_ZOOM),
+    }
+}
+
+/// A round swatch of `color` as a PNG, for the page: a view only has the
+/// theme's own colors.
+pub fn swatch([r, g, b]: [u8; 3]) -> Option<Vec<u8>> {
+    // Twice the 28 pixels the page shows it at, or more.
+    let side = 64;
+    let mut pixmap = Pixmap::new(side, side)?;
+    let middle = side as f32 / 2.0;
+    let mut circle = PathBuilder::new();
+    circle.push_circle(middle, middle, middle);
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(r, g, b, 255);
+    paint.anti_alias = true;
+    pixmap.fill_path(
+        &circle.finish()?,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+    pixmap.encode_png().ok()
 }
 
 /// Draws it, with the opacity applied, in premultiplied RGBA.
@@ -448,11 +559,111 @@ mod tests {
         }
     }
 
+    /// The preview's pixel at (x, y) from its corner, as [r, g, b, a].
+    fn preview_at(pixmap: &Pixmap, x: i32, y: i32) -> [u8; 4] {
+        pixmap.data().as_chunks::<4>().0[(y * PREVIEW + x) as usize]
+    }
+
     #[test]
-    fn the_preview_is_a_png_of_the_same_size() {
-        let (side, png) = preview(&Look::default()).unwrap();
-        assert_eq!(side, render(&Look::default(), 120).side);
-        assert_eq!(&png[1..4], b"PNG");
+    fn the_preview_enlarges_each_pixel_into_a_block_on_grey() {
+        let look = Look {
+            thickness: 1,
+            ..Look::default()
+        };
+        let png = preview(&look).unwrap();
+        let pixmap = Pixmap::decode_png(&png).unwrap();
+        assert_eq!((pixmap.width(), pixmap.height()), (300, 300));
+        let image = render(&look, SCALE_ONE);
+        let zoom = preview_zoom(image.side);
+        assert_eq!(zoom % 2, 0);
+        let corner = (PREVIEW - image.side * zoom) / 2;
+        let block = |x: i32| corner + (image.center() + x) * zoom;
+        let grey = [0x4a, 0x4a, 0x4f, 255];
+        for within in 0..zoom {
+            let row = block(0) + within;
+            // The gap, the outline, the arm, its end and the room after it.
+            assert_eq!(preview_at(&pixmap, block(0) + within, row), grey);
+            assert_eq!(preview_at(&pixmap, block(4) + within, row), [0, 0, 0, 255]);
+            assert_eq!(
+                preview_at(&pixmap, block(5) + within, row),
+                [0, 255, 0, 255]
+            );
+            assert_eq!(
+                preview_at(&pixmap, block(12) + within, row),
+                [0, 255, 0, 255]
+            );
+            assert_eq!(preview_at(&pixmap, block(13) + within, row), [0, 0, 0, 255]);
+            assert_eq!(preview_at(&pixmap, block(14) + within, row), grey);
+        }
+        assert_eq!(preview_at(&pixmap, 0, 0), grey);
+        assert_eq!(preview_at(&pixmap, 299, 299), grey);
+    }
+
+    #[test]
+    fn a_see_through_preview_blends_with_the_grey() {
+        let look = Look {
+            style: Style::Dot,
+            color: "#ffffff".to_owned(),
+            opacity: 50,
+            ..Look::default()
+        };
+        let pixmap = Pixmap::decode_png(&preview(&look).unwrap()).unwrap();
+        let [r, g, b, a] = preview_at(&pixmap, 150, 150);
+        assert_eq!((r, g, b, a), (164, 164, 167, 255));
+    }
+
+    #[test]
+    fn the_largest_crosshair_fits_the_preview() {
+        for style in Style::ALL {
+            let look = Look {
+                style,
+                size: SIZE.1,
+                thickness: THICKNESS.1,
+                gap: GAP.1,
+                outline: OUTLINE.1,
+                ..Look::default()
+            };
+            let side = render(&look, SCALE_ONE).side;
+            assert!(side * preview_zoom(side) <= PREVIEW, "{style:?}: {side}");
+        }
+    }
+
+    #[test]
+    fn looks_that_differ_have_previews_of_their_own() {
+        let look = Look::default();
+        assert_eq!(
+            look.preview_name(),
+            "preview-cross-8-2-4-open-00ff00-1-100.png"
+        );
+        let dotted = Look {
+            dot: true,
+            ..Look::default()
+        };
+        assert_ne!(look.preview_name(), dotted.preview_name());
+    }
+
+    #[test]
+    fn a_swatch_is_round() {
+        let pixmap = Pixmap::decode_png(&swatch([255, 128, 0]).unwrap()).unwrap();
+        let at = |x: usize, y: usize| pixmap.data().as_chunks::<4>().0[y * 64 + x];
+        assert_eq!(at(32, 32), [255, 128, 0, 255]);
+        assert_eq!(at(0, 0), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn hues_and_colors_go_both_ways() {
+        assert_eq!(full_color(0.0), [255, 0, 0]);
+        assert_eq!(full_color(1.0 / 3.0), [0, 255, 0]);
+        assert_eq!(full_color(0.5), [0, 255, 255]);
+        assert_eq!(full_color(2.0 / 3.0), [0, 0, 255]);
+        assert_eq!(full_color(7.0), [255, 0, 0]);
+        assert_eq!(hue([255, 255, 255]), 0.0);
+        assert_eq!(hue([0, 0, 0]), 0.0);
+        assert!((hue([255, 0, 255]) - 5.0 / 6.0).abs() < 1e-9);
+        for step in 0..360 {
+            let at = f64::from(step) / 360.0;
+            assert!((hue(full_color(at)) - at).abs() < 0.001, "{at}");
+        }
     }
 
     #[test]

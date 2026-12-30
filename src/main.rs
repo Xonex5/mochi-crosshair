@@ -26,6 +26,21 @@ use crate::overlay::Frame;
 /// How long after a change it's saved, so a slider dragged across its
 /// range writes the file once.
 const SAVE_AFTER: Duration = Duration::from_secs(2);
+/// The least time between two pictures for the page while a slider moves.
+/// mochi-ui keeps every picture it loaded until the control center closes,
+/// so a drag across the hues shouldn't make hundreds.
+const DRAW_EVERY: Duration = Duration::from_millis(100);
+/// The colors the page offers to pick at once.
+const SWATCHES: [[u8; 3]; 8] = [
+    [0x00, 0xff, 0x00],
+    [0xff, 0x00, 0x00],
+    [0xff, 0xff, 0x00],
+    [0x00, 0xff, 0xff],
+    [0xff, 0x00, 0xff],
+    [0xff, 0x80, 0x00],
+    [0xff, 0xff, 0xff],
+    [0x00, 0x00, 0x00],
+];
 /// How far from the center it may go, in logical pixels.
 const OFFSET_MAX: i32 = 2000;
 /// The first wait before starting the overlay again after it stopped. Each
@@ -59,6 +74,46 @@ impl Default for Saved {
     }
 }
 
+/// A picture the page shows, and the one before it. The page keeps the one
+/// before under it: a new file takes a moment to load, and would blink.
+#[derive(Debug, Default)]
+struct Picture {
+    shown: Option<PathBuf>,
+    before: Option<PathBuf>,
+}
+
+impl Picture {
+    /// Shows the picture called `name` in `dir`, written from `draw` unless
+    /// it's there already. The name must change with the picture: mochi-ui
+    /// doesn't read a file it loaded again. Says whether it changed.
+    fn show(&mut self, dir: &Path, name: &str, draw: impl FnOnce() -> Option<Vec<u8>>) -> bool {
+        let path = dir.join(name);
+        if self.shown.as_ref() == Some(&path) {
+            return false;
+        }
+        if self.before.as_ref() == Some(&path) {
+            std::mem::swap(&mut self.shown, &mut self.before);
+            return true;
+        }
+        let Some(png) = draw() else {
+            return false;
+        };
+        if let Err(error) = std::fs::write(&path, png) {
+            eprintln!("cannot write {}: {error}", path.display());
+            return false;
+        }
+        if let Some(old) = self.before.take() {
+            let _ = std::fs::remove_file(old);
+        }
+        self.before = self.shown.replace(path);
+        true
+    }
+
+    fn state(&self) -> Value {
+        json!({ "shown": self.shown, "before": self.before })
+    }
+}
+
 struct Crosshair {
     saved: Saved,
     /// The running overlay; `None` while it's down.
@@ -76,11 +131,18 @@ struct Crosshair {
     backoff: Duration,
     /// The last frame sent, to send only changes.
     sent: Option<Frame>,
-    /// The look's preview for the page: the look, the file and its side.
-    preview: Option<(Look, PathBuf, i32)>,
-    /// Each preview gets a new name, so the page never shows an old one
-    /// from its cache.
-    previews: u64,
+    /// The look's preview for the page.
+    preview: Picture,
+    /// The color's swatch, beside its hue.
+    color: Picture,
+    /// The colors to pick at once: each one and its swatch.
+    swatches: Vec<(String, PathBuf)>,
+    /// When the pictures were last drawn, and when to draw them again;
+    /// `None` when they show the look as it is.
+    drawn: Option<Instant>,
+    draw_at: Option<Instant>,
+    /// The last state published, to publish only changes.
+    published: Value,
     problem: Option<String>,
     /// When to save the changes not saved yet; `None` when there are none.
     save_at: Option<Instant>,
@@ -101,8 +163,12 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
         retry: None,
         backoff: RETRY_FIRST,
         sent: None,
-        preview: None,
-        previews: 0,
+        preview: Picture::default(),
+        color: Picture::default(),
+        swatches: write_swatches(ctx.data_dir()),
+        drawn: None,
+        draw_at: None,
+        published: Value::Null,
         problem: None,
         save_at: None,
     };
@@ -130,6 +196,10 @@ async fn run(mut ctx: ModuleCtx) -> Result<(), mochi_sdk::Error> {
                 if crosshair.apply(&ctx) {
                     crosshair.publish(&ctx);
                 }
+            }
+            () = until(crosshair.draw_at) => {
+                crosshair.draw_pictures(ctx.data_dir());
+                crosshair.publish(&ctx);
             }
             () = until(crosshair.save_at) => crosshair.save(),
             _ = terminate.recv() => break,
@@ -177,6 +247,7 @@ impl Crosshair {
         let action = command.action.clone();
         let args = &command.args;
         let text = |name: &str| args.str(name).unwrap_or_default().to_owned();
+        let before = self.saved.clone();
         let look = &mut self.saved.look;
         let result: Result<(), String> = match action.as_str() {
             "toggle" => {
@@ -220,9 +291,18 @@ impl Crosshair {
             "color" => {
                 let color = text("color");
                 look::parse_color(&color)
-                    .map(|[r, g, b]| look.color = format!("#{r:02x}{g:02x}{b:02x}"))
+                    .map(|color| look.color = look::hex(color))
                     .ok_or_else(|| format!("{color:?} isn't a color: give #rrggbb, like #ff0000"))
             }
+            // The page's hue slider: a view's expressions know no colors, so
+            // the page sends where the slider is.
+            "hue" => match args.float("position").filter(|hue| hue.is_finite()) {
+                Some(hue) => {
+                    look.color = look::hex(look::full_color(hue));
+                    Ok(())
+                }
+                None => Err("give a hue from 0 to 1".to_owned()),
+            },
             "move" => {
                 let (x, y) = self.saved.offset;
                 let dx = args.int("dx").unwrap_or(0);
@@ -265,7 +345,9 @@ impl Crosshair {
             "status" => return command.answer(Ok(self.status(ctx))),
             other => Err(format!("crosshair has no action {other}")),
         };
-        if result.is_ok() {
+        // A slider sends its place on every pointer move, and many moves
+        // round to the same number.
+        if result.is_ok() && self.saved != before {
             self.save_at
                 .get_or_insert_with(|| Instant::now() + SAVE_AFTER);
             self.apply(ctx);
@@ -293,35 +375,31 @@ impl Crosshair {
         }
     }
 
-    /// Writes the page's preview when the look changed.
-    fn write_preview(&mut self, ctx: &ModuleCtx) {
+    /// Draws the page's pictures of the look as it is, or plans it when the
+    /// last ones are too recent.
+    fn draw_pictures(&mut self, dir: &Path) {
         let look = &self.saved.look;
-        if self
-            .preview
-            .as_ref()
-            .is_some_and(|(drawn, _, _)| drawn == look)
+        if let Some(next) = self.drawn.map(|at| at + DRAW_EVERY)
+            && next > Instant::now()
         {
+            self.draw_at = Some(next);
             return;
         }
-        let Some((side, png)) = look::preview(look) else {
-            return;
-        };
-        self.previews += 1;
-        let path = ctx
-            .data_dir()
-            .join(format!("preview-{}.png", self.previews));
-        if let Err(error) = std::fs::write(&path, png) {
-            eprintln!("cannot write the preview: {error}");
-            return;
-        }
-        if let Some((_, old, _)) = self.preview.replace((look.clone(), path, side)) {
-            let _ = std::fs::remove_file(old);
+        self.draw_at = None;
+        let preview = self
+            .preview
+            .show(dir, &look.preview_name(), || look::preview(look));
+        let color = look::parse_color(&look.color).unwrap_or_default();
+        let name = format!("color-{}.png", look.color.trim_start_matches('#'));
+        let color = self.color.show(dir, &name, || look::swatch(color));
+        if preview || color {
+            self.drawn = Some(Instant::now());
         }
     }
 
     /// Sends the overlay what to show, when that changed. Says whether it did.
     fn apply(&mut self, ctx: &ModuleCtx) -> bool {
-        self.write_preview(ctx);
+        self.draw_pictures(ctx.data_dir());
         let frame = Frame {
             look: self.saved.look.clone(),
             offset: self.saved.offset,
@@ -343,6 +421,12 @@ impl Crosshair {
 
     fn payload(&self, ctx: &ModuleCtx) -> Value {
         let look = &self.saved.look;
+        let usual = Look::default();
+        let swatches: Vec<Value> = self
+            .swatches
+            .iter()
+            .map(|(color, image)| json!({ "color": color, "image": image }))
+            .collect();
         json!({
             "available": self.frames.is_some(),
             "problem": self.problem,
@@ -359,10 +443,19 @@ impl Crosshair {
             "gap": look.gap,
             "dot": look.dot,
             "color": look.color,
+            "hue": look::parse_color(&look.color).map(look::hue),
             "outline": look.outline,
             "opacity": look.opacity,
-            "preview": self.preview.as_ref().map(|(_, path, _)| path.display().to_string()),
-            "preview_side": self.preview.as_ref().map(|(_, _, side)| *side),
+            "preview": self.preview.state(),
+            "color_image": self.color.state(),
+            "swatches": swatches,
+            "defaults": {
+                "size": usual.size,
+                "thickness": usual.thickness,
+                "gap": usual.gap,
+                "outline": usual.outline,
+                "opacity": usual.opacity,
+            },
             "limits": {
                 "size": look::SIZE,
                 "thickness": look::THICKNESS,
@@ -374,8 +467,12 @@ impl Crosshair {
         })
     }
 
-    fn publish(&self, ctx: &ModuleCtx) {
-        ctx.publish_state(self.payload(ctx));
+    fn publish(&mut self, ctx: &ModuleCtx) {
+        let state = self.payload(ctx);
+        if state != self.published {
+            ctx.publish_state(state.clone());
+            self.published = state;
+        }
     }
 
     fn status(&self, ctx: &ModuleCtx) -> String {
@@ -419,6 +516,25 @@ impl Crosshair {
             eprintln!("cannot save to {}: {error}", path.display());
         }
     }
+}
+
+/// Writes the swatches of the colors to pick at once: each color and its
+/// file. One that can't be written is left out.
+fn write_swatches(dir: &Path) -> Vec<(String, PathBuf)> {
+    SWATCHES
+        .into_iter()
+        .filter_map(|color| {
+            let code = look::hex(color);
+            let path = dir.join(format!("swatch-{}.png", code.trim_start_matches('#')));
+            match std::fs::write(&path, look::swatch(color)?) {
+                Ok(()) => Some((code, path)),
+                Err(error) => {
+                    eprintln!("cannot write {}: {error}", path.display());
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 /// `12` sets it, `+2` and `-2` move it; kept in `limits`. Any whole number
@@ -562,6 +678,54 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, ["crosshair.json"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_picture_keeps_the_one_before_it_and_no_more() {
+        let dir = std::env::temp_dir().join(format!("crosshair-pictures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = || {
+            let mut names: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let png = || Some(vec![1]);
+        let mut picture = Picture::default();
+        assert!(picture.show(&dir, "a.png", png));
+        assert_eq!(picture.before, None);
+        // The same picture isn't drawn again.
+        assert!(!picture.show(&dir, "a.png", || panic!("drawn again")));
+        assert!(picture.show(&dir, "b.png", png));
+        assert!(picture.show(&dir, "c.png", png));
+        assert_eq!(files(), ["b.png", "c.png"]);
+        assert_eq!(
+            picture.state()["shown"],
+            dir.join("c.png").to_str().unwrap()
+        );
+        assert_eq!(
+            picture.state()["before"],
+            dir.join("b.png").to_str().unwrap()
+        );
+        // Back to the one before: its file is still there.
+        assert!(picture.show(&dir, "b.png", || panic!("drawn again")));
+        assert_eq!(picture.shown, Some(dir.join("b.png")));
+        assert_eq!(files(), ["b.png", "c.png"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_color_to_pick_has_its_swatch() {
+        let dir = std::env::temp_dir().join(format!("crosshair-swatches-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let swatches = write_swatches(&dir);
+        assert_eq!(swatches.len(), SWATCHES.len());
+        assert_eq!(swatches[0].0, "#00ff00");
+        assert_eq!(swatches[5].0, "#ff8000");
+        assert!(swatches.iter().all(|(_, path)| path.is_file()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
