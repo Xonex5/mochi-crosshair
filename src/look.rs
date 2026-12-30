@@ -43,7 +43,10 @@ impl Style {
 
     /// The next style, for cycling through them.
     pub fn next(self) -> Self {
-        let index = Self::ALL.iter().position(|style| *style == self).unwrap_or(0);
+        let index = Self::ALL
+            .iter()
+            .position(|style| *style == self)
+            .unwrap_or(0);
         Self::ALL[(index + 1) % Self::ALL.len()]
     }
 }
@@ -223,7 +226,12 @@ fn draw(look: &Look, scale: u32) -> (i32, Pixmap) {
     // Edges on whole buffer pixels, so the arms stay sharp at any scale.
     let edge = |at: i32| (at as f32 * s).round();
     let rect = |(x0, y0, x1, y1): (i32, i32, i32, i32), grow: i32| {
-        Rect::from_ltrb(edge(x0 - grow), edge(y0 - grow), edge(x1 + grow), edge(y1 + grow))
+        Rect::from_ltrb(
+            edge(x0 - grow),
+            edge(y0 - grow),
+            edge(x1 + grow),
+            edge(y1 + grow),
+        )
     };
 
     // Smoothed strokes: the ring and the diagonal arms.
@@ -264,8 +272,18 @@ fn draw(look: &Look, scale: u32) -> (i32, Pixmap) {
         if let Some(path) = &strokes {
             outline.anti_alias = true;
             // A square cap lengthens the diagonal arms by the outline.
-            let cap = if look.style == Style::X { LineCap::Square } else { LineCap::Butt };
-            pixmap.stroke_path(path, &outline, &line(t + 2 * o, cap), Transform::identity(), None);
+            let cap = if look.style == Style::X {
+                LineCap::Square
+            } else {
+                LineCap::Butt
+            };
+            pixmap.stroke_path(
+                path,
+                &outline,
+                &line(t + 2 * o, cap),
+                Transform::identity(),
+                None,
+            );
         }
     }
     fill.anti_alias = false;
@@ -276,7 +294,13 @@ fn draw(look: &Look, scale: u32) -> (i32, Pixmap) {
     }
     if let Some(path) = &strokes {
         fill.anti_alias = true;
-        pixmap.stroke_path(path, &fill, &line(t, LineCap::Butt), Transform::identity(), None);
+        pixmap.stroke_path(
+            path,
+            &fill,
+            &line(t, LineCap::Butt),
+            Transform::identity(),
+            None,
+        );
     }
 
     // Opacity on the finished image.
@@ -300,7 +324,12 @@ mod tests {
         let px = (((image.center() + x) as f32 + 0.5) * s) as i32;
         let py = (((image.center() + y) as f32 + 0.5) * s) as i32;
         let i = ((py * image.buffer + px) * 4) as usize;
-        [image.pixels[i], image.pixels[i + 1], image.pixels[i + 2], image.pixels[i + 3]]
+        [
+            image.pixels[i],
+            image.pixels[i + 1],
+            image.pixels[i + 2],
+            image.pixels[i + 3],
+        ]
     }
 
     const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -351,7 +380,13 @@ mod tests {
         let image = render(&look, 120);
         assert_eq!(at(&image, 0, 0), [0, 0, 255, 255]);
         assert_eq!(at(&image, 1, 0), CLEAR);
-        let dotted = render(&Look { dot: true, ..Look::default() }, 120);
+        let dotted = render(
+            &Look {
+                dot: true,
+                ..Look::default()
+            },
+            120,
+        );
         assert_eq!(at(&dotted, 0, 0), GREEN);
     }
 

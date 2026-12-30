@@ -266,7 +266,8 @@ impl Crosshair {
             other => Err(format!("crosshair has no action {other}")),
         };
         if result.is_ok() {
-            self.save_at.get_or_insert_with(|| Instant::now() + SAVE_AFTER);
+            self.save_at
+                .get_or_insert_with(|| Instant::now() + SAVE_AFTER);
             self.apply(ctx);
             self.publish(ctx);
         }
@@ -295,14 +296,20 @@ impl Crosshair {
     /// Writes the page's preview when the look changed.
     fn write_preview(&mut self, ctx: &ModuleCtx) {
         let look = &self.saved.look;
-        if self.preview.as_ref().is_some_and(|(drawn, _, _)| drawn == look) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|(drawn, _, _)| drawn == look)
+        {
             return;
         }
         let Some((side, png)) = look::preview(look) else {
             return;
         };
         self.previews += 1;
-        let path = ctx.data_dir().join(format!("preview-{}.png", self.previews));
+        let path = ctx
+            .data_dir()
+            .join(format!("preview-{}.png", self.previews));
         if let Err(error) = std::fs::write(&path, png) {
             eprintln!("cannot write the preview: {error}");
             return;
@@ -550,14 +557,18 @@ mod tests {
         write_whole(&path, "one\n").unwrap();
         write_whole(&path, "two\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
-        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
         assert_eq!(names, ["crosshair.json"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_saved_state_reads_back_with_defaults_for_what_it_lacks() {
-        let saved: Saved = serde_json::from_str(r#"{"visible": false, "look": {"style": "x"}}"#).unwrap();
+        let saved: Saved =
+            serde_json::from_str(r#"{"visible": false, "look": {"style": "x"}}"#).unwrap();
         assert!(!saved.visible);
         assert_eq!(saved.screen, "focused");
         assert_eq!(saved.look.style, Style::X);

@@ -117,7 +117,9 @@ fn run(
         .map_err(|error| format!("cannot share memory with the compositor: {error}"))?;
     // Fractional scales need both: the scale to draw at, and a viewport to
     // show the larger buffer at the surface's logical size.
-    let fractional = globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok();
+    let fractional = globals
+        .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())
+        .ok();
     let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
     let fractional = fractional.zip(viewporter);
 
@@ -227,7 +229,11 @@ impl Overlay {
     }
 
     fn image(&mut self, scale: u32) -> &Image {
-        let look = self.frame.as_ref().map(|f| f.look.clone()).unwrap_or_default();
+        let look = self
+            .frame
+            .as_ref()
+            .map(|f| f.look.clone())
+            .unwrap_or_default();
         self.images
             .entry(scale)
             .or_insert_with(|| look::render(&look, scale))
@@ -255,7 +261,8 @@ impl Overlay {
         let Some(frame) = self.frame.clone() else {
             return;
         };
-        self.shown.retain(|shown| frame.screens.contains(&shown.screen));
+        self.shown
+            .retain(|shown| frame.screens.contains(&shown.screen));
         for name in &frame.screens {
             let Some((output, (width, height), scale)) = self.screen(name) else {
                 // Not plugged in, or not described yet.
@@ -319,7 +326,9 @@ impl Overlay {
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         // An empty input region: every click goes through.
         if let Ok(region) = Region::new(&self.compositor) {
-            layer.wl_surface().set_input_region(Some(region.wl_region()));
+            layer
+                .wl_surface()
+                .set_input_region(Some(region.wl_region()));
         }
         let fractional = self.fractional.as_ref().map(|(manager, viewporter)| {
             let surface = layer.wl_surface();
@@ -349,18 +358,17 @@ impl Overlay {
         let scale = self.shown[index].placement.scale;
         let image = self.image(scale).clone();
         let pixels = image.buffer;
-        let (buffer, canvas) = match self.pool.create_buffer(
-            pixels,
-            pixels,
-            pixels * 4,
-            wl_shm::Format::Argb8888,
-        ) {
-            Ok(created) => created,
-            Err(error) => {
-                eprintln!("cannot make a buffer for the crosshair: {error}");
-                return;
-            }
-        };
+        let (buffer, canvas) =
+            match self
+                .pool
+                .create_buffer(pixels, pixels, pixels * 4, wl_shm::Format::Argb8888)
+            {
+                Ok(created) => created,
+                Err(error) => {
+                    eprintln!("cannot make a buffer for the crosshair: {error}");
+                    return;
+                }
+            };
         canvas[..image.pixels.len()].copy_from_slice(&image.pixels);
         let shown = &mut self.shown[index];
         let surface = shown.layer.wl_surface();
@@ -388,11 +396,12 @@ impl Overlay {
     /// The compositor prefers another scale for a surface: draw it again at
     /// that scale.
     fn preferred_scale(&mut self, proxy: &WpFractionalScaleV1, scale: u32) {
-        let Some(shown) = self
-            .shown
-            .iter_mut()
-            .find(|shown| shown.fractional.as_ref().is_some_and(|(own, _)| own == proxy))
-        else {
+        let Some(shown) = self.shown.iter_mut().find(|shown| {
+            shown
+                .fractional
+                .as_ref()
+                .is_some_and(|(own, _)| own == proxy)
+        }) else {
             return;
         };
         if shown.preferred != Some(scale) {
@@ -429,7 +438,8 @@ fn place(layer: &LayerSurface, placement: Placement) {
 
 impl LayerShellHandler for Overlay {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        self.shown.retain(|shown| shown.layer.wl_surface() != layer.wl_surface());
+        self.shown
+            .retain(|shown| shown.layer.wl_surface() != layer.wl_surface());
     }
 
     fn configure(
